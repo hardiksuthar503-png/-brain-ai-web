@@ -1,3 +1,4 @@
+
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -7,20 +8,16 @@ const app = express();
 const port = Number(process.env.PORT || 3000);
 
 const allowedOrigin = process.env.ALLOWED_ORIGIN;
+const apiKey = process.env.GEMINI_API_KEY;
 
 app.use(helmet());
 app.use(express.json({ limit: "32kb" }));
 
 app.use(cors({
   origin(origin, callback) {
-    if (!origin) {
+    if (!origin || (allowedOrigin && origin === allowedOrigin)) {
       return callback(null, true);
     }
-
-    if (allowedOrigin && origin === allowedOrigin) {
-      return callback(null, true);
-    }
-
     return callback(new Error("Origin not allowed"));
   }
 }));
@@ -47,7 +44,7 @@ app.get("/health", (req, res) => {
   });
 });
 
-app.post("/api/chat", (req, res) => {
+app.post("/api/chat", async (req, res) => {
   const message =
     typeof req.body?.message === "string"
       ? req.body.message.trim()
@@ -65,10 +62,58 @@ app.post("/api/chat", (req, res) => {
     });
   }
 
-  return res.status(503).json({
-    error: "AI provider is not configured yet.",
-    code: "AI_NOT_CONFIGURED"
-  });
+  if (!apiKey) {
+    return res.status(503).json({
+      error: "Gemini API key is not configured."
+    });
+  }
+
+  try {
+    const response = await fetch(
+      "https://generativelanguage.googleapis.com/v1beta/interactions",
+      {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          "x-goog-api-key": apiKey
+        },
+        body: JSON.stringify({
+          model: "gemini-4-hydrogen",
+          input: message
+        }),
+        signal: AbortSignal.timeout(60000)
+      }
+    );
+
+    const data = await response.json();
+
+    if (!response.ok) {
+      console.error("Gemini API error:", response.status);
+      return res.status(502).json({
+        error: "Gemini could not process your request."
+      });
+    }
+
+    const reply = data.output_text;
+
+    if (!reply) {
+      return res.status(502).json({
+        error: "Gemini returned an empty response."
+      });
+    }
+
+    return res.json({
+      reply,
+      model: "gemini-4-hydrogen"
+    });
+
+  } catch (error) {
+    console.error("Chat request failed:", error.message);
+
+    return res.status(500).json({
+      error: "Unable to connect to Gemini. Please try again."
+    });
+  }
 });
 
 app.use((err, req, res, next) => {
@@ -84,7 +129,6 @@ app.use((err, req, res, next) => {
 });
 
 app.listen(port, () => {
-  console.log(
-    `Brain AI Backend running on port ${port}`
-  );
+  console.log(`Brain AI Backend running on port ${port}`);
 });
+
