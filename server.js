@@ -7,12 +7,14 @@ import rateLimit from "express-rate-limit";
 const app = express();
 const port = Number(process.env.PORT || 3000);
 
+// Environment variables
 const allowedOrigin = process.env.ALLOWED_ORIGIN;
 const apiKey = process.env.GEMINI_API_KEY;
 
 app.use(helmet());
 app.use(express.json({ limit: "32kb" }));
 
+// CORS
 app.use(cors({
   origin(origin, callback) {
     if (!origin || (allowedOrigin && origin === allowedOrigin)) {
@@ -22,6 +24,7 @@ app.use(cors({
   }
 }));
 
+// Rate limiting
 app.use("/api/", rateLimit({
   windowMs: 60 * 1000,
   limit: 20,
@@ -29,6 +32,7 @@ app.use("/api/", rateLimit({
   legacyHeaders: false
 }));
 
+// Home route
 app.get("/", (req, res) => {
   res.json({
     name: "Brain AI",
@@ -36,14 +40,17 @@ app.get("/", (req, res) => {
   });
 });
 
+// Health check
 app.get("/health", (req, res) => {
   res.json({
     ok: true,
     service: "Brain AI Backend",
-    status: "online"
+    status: "online",
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY)
   });
 });
 
+// AI Chat API
 app.post("/api/chat", async (req, res) => {
   const message =
     typeof req.body?.message === "string"
@@ -89,6 +96,7 @@ app.post("/api/chat", async (req, res) => {
 
     if (!response.ok) {
       console.error("Gemini API error:", response.status);
+
       return res.status(502).json({
         error: "Gemini could not process your request."
       });
@@ -116,6 +124,7 @@ app.post("/api/chat", async (req, res) => {
   }
 });
 
+// Error handler
 app.use((err, req, res, next) => {
   if (err.message === "Origin not allowed") {
     return res.status(403).json({
@@ -123,12 +132,14 @@ app.use((err, req, res, next) => {
     });
   }
 
+  console.error("Server error:", err.message);
+
   return res.status(500).json({
     error: "Internal server error."
   });
 });
 
+// Start server
 app.listen(port, () => {
   console.log(`Brain AI Backend running on port ${port}`);
 });
-
