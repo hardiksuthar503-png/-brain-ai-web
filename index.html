@@ -1,4 +1,4 @@
-<!
+
 <!doctype html>
 <html lang="en">
 <head>
@@ -39,6 +39,7 @@ button{cursor:pointer;color:inherit}
 .composer-bottom{display:flex;justify-content:space-between;align-items:center;gap:8px}
 .toolbtn{background:#30313e;border:1px solid var(--line);padding:8px;border-radius:9px;font-size:12px}
 .send,.primary{background:linear-gradient(135deg,#a184ff,#6d8cf5);border:0;padding:10px 16px;border-radius:10px;font-weight:bold}
+.send:disabled{opacity:.6;cursor:not-allowed}
 .hint{text-align:center;font-size:11px}
 .chat-area{max-width:760px;margin:15px auto}
 .message{padding:14px 16px;border-radius:15px;margin:12px 0;max-width:90%;white-space:pre-wrap;overflow-wrap:anywhere}
@@ -108,7 +109,9 @@ button{cursor:pointer;color:inherit}
 <div class="toast" id="toast"></div>
 
 <script>
-const API_URL='https://brain-ai-web-1.onrender.com/api/chat';
+// Updated Brain AI backend URL
+const API_URL='https://brain-ai-web-2lui.onrender.com/api/chat';
+
 const view=document.getElementById('view');
 const sidebar=document.getElementById('sidebar');
 
@@ -146,7 +149,9 @@ const b=e.target.closest('button[data-page]');
 if(b)go(b.dataset.page);
 });
 
-document.getElementById('menu').onclick=()=>sidebar.classList.toggle('open');
+document.getElementById('menu').onclick=()=>{
+sidebar.classList.toggle('open');
+};
 
 function head(title,desc,action=''){
 return `<div class="page-head"><h1>${title}</h1><div class="sub">${desc}</div>${action}</div>`;
@@ -173,7 +178,7 @@ return `
 <button class="send" id="sendBtn" onclick="sendMessage()">Send ↑</button>
 </div>
 </div>
-<div class="hint">Brain AI prototype · AI provider setup is still pending</div>
+<div class="hint">Brain AI · Connected to backend</div>
 `;
 }
 
@@ -195,6 +200,9 @@ chats.push(chat);
 updateRecent();
 render();
 
+const btn=document.getElementById('sendBtn');
+if(btn){btn.textContent='Sending…';btn.disabled=true;}
+
 try{
 const response=await fetch(API_URL,{
 method:'POST',
@@ -202,20 +210,23 @@ headers:{'Content-Type':'application/json'},
 body:JSON.stringify({message:q})
 });
 
-const data=await response.json();
+let data={};
+try{
+data=await response.json();
+}catch(e){
+throw new Error('Server returned an invalid response.');
+}
 
 if(!response.ok){
-if(data.code==='AI_NOT_CONFIGURED'){
-chat.a='Your Brain AI backend is online, but an AI model API has not been configured yet.';
+chat.a=data.error||`Server error (${response.status}).`;
 }else{
-chat.a=data.error||'The server returned an error. Please try again.';
-}
-}else{
-chat.a=data.reply||data.response||data.message||'Response received, but no reply text was returned.';
+chat.a=data.reply||data.output_text||data.response||data.message||'Response received, but no reply text was returned.';
 }
 
 }catch(error){
-chat.a='Unable to connect to Brain AI server. Please check your internet connection and try again.';
+chat.a=error.message==='Failed to fetch'
+?'Unable to connect to Brain AI. Check the backend URL and CORS settings.'
+:error.message||'Unable to connect to Brain AI server.';
 }
 
 busy=false;
@@ -245,7 +256,10 @@ projects.push({name,desc});
 render();
 }
 
-function removeProject(i){projects.splice(i,1);render();}
+function removeProject(i){
+projects.splice(i,1);
+render();
+}
 
 function libraryPage(){
 return head('Library','Your saved notes and items.','<button class="primary" onclick="addLibrary()">＋ Add item</button>')+
@@ -324,11 +338,6 @@ area.innerHTML=chats.map(c=>`
 <div class="message user">${escapeHtml(c.q)}</div>
 <div class="message assistant">${escapeHtml(c.a)}</div>
 `).join('');
-}
-
-if(current==='home'&&busy){
-const btn=document.getElementById('sendBtn');
-if(btn){btn.textContent='Sending…';btn.disabled=true;}
 }
 }
 
