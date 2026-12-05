@@ -10,18 +10,22 @@ const port = Number(process.env.PORT || 3000);
 // Render proxy configuration
 app.set("trust proxy", 1);
 
-// Environment variables
-const allowedOrigin = process.env.ALLOWED_ORIGIN;
-const apiKey = process.env.GEMINI_API_KEY;
+console.log("Brain AI trust proxy:", app.get("trust proxy"));
 
 // Security
 app.use(helmet());
 app.use(express.json({ limit: "32kb" }));
 
 // CORS
+const allowedOrigin = process.env.ALLOWED_ORIGIN;
+
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || (allowedOrigin && origin === allowedOrigin)) {
+    if (!origin) {
+      return callback(null, true);
+    }
+
+    if (allowedOrigin && origin === allowedOrigin) {
       return callback(null, true);
     }
 
@@ -51,7 +55,8 @@ app.get("/health", (req, res) => {
     ok: true,
     service: "Brain AI Backend",
     status: "online",
-    geminiConfigured: Boolean(process.env.GEMINI_API_KEY)
+    geminiConfigured: Boolean(process.env.GEMINI_API_KEY),
+    trustProxy: app.get("trust proxy")
   });
 });
 
@@ -73,6 +78,8 @@ app.post("/api/chat", async (req, res) => {
       error: "Message is too long."
     });
   }
+
+  const apiKey = process.env.GEMINI_API_KEY;
 
   if (!apiKey) {
     return res.status(503).json({
@@ -97,19 +104,36 @@ app.post("/api/chat", async (req, res) => {
       }
     );
 
-    const data = await response.json();
+    const responseText = await response.text();
+
+    let data;
+
+    try {
+      data = JSON.parse(responseText);
+    } catch {
+      console.error("Gemini returned a non-JSON response.");
+      return res.status(502).json({
+        error: "Gemini returned an invalid response."
+      });
+    }
 
     if (!response.ok) {
-      console.error("Gemini API error:", response.status);
+      console.error(
+        "Gemini API status:",
+        response.status,
+        "Details:",
+        JSON.stringify(data).slice(0, 1500)
+      );
 
       return res.status(502).json({
-        error: "Gemini could not process your request."
+        error: "Gemini API request failed. Check Render Logs."
       });
     }
 
     const reply = data.output_text;
 
     if (!reply) {
+      console.error("Gemini response had no output_text.");
       return res.status(502).json({
         error: "Gemini returned an empty response."
       });
@@ -133,7 +157,7 @@ app.post("/api/chat", async (req, res) => {
 app.use((err, req, res, next) => {
   if (err.message === "Origin not allowed") {
     return res.status(403).json({
-      error: "Website origin not allowed."
+      error: "Website origin not allowed. Check ALLOWED_ORIGIN."
     });
   }
 
