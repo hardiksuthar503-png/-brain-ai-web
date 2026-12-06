@@ -1,5 +1,4 @@
 
-
 import express from "express";
 import cors from "cors";
 import helmet from "helmet";
@@ -11,6 +10,7 @@ const port = Number(process.env.PORT || 10000);
 app.set("trust proxy", 1);
 
 const apiKey = process.env.GEMINI_API_KEY;
+
 const allowedOrigins = (process.env.ALLOWED_ORIGIN || "")
   .split(",")
   .map(origin => origin.trim())
@@ -18,12 +18,18 @@ const allowedOrigins = (process.env.ALLOWED_ORIGIN || "")
 
 const MODEL = process.env.GEMINI_MODEL || "gemini-3.8-flash";
 
+const GEMINI_TIMEOUT = 35000;
+const MAX_ATTEMPTS = 3;
+
 app.use(helmet());
 
 app.use(cors({
   origin: (origin, callback) => {
-    if (!origin || allowedOrigins.length === 0 ||
-        allowedOrigins.includes(origin)) {
+    if (
+      !origin ||
+      allowedOrigins.length === 0 ||
+      allowedOrigins.includes(origin)
+    ) {
       return callback(null, true);
     }
 
@@ -33,16 +39,36 @@ app.use(cors({
 
 app.use(express.json({ limit: "1mb" }));
 
-const limiter = rateLimit({
+app.use("/api/", rateLimit({
   windowMs: 60 * 1000,
   limit: 20,
   standardHeaders: "draft-8",
   legacyHeaders: false
-});
+}));
 
-app.use("/api/", limiter);
+function wait(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
 
-// Health check
+function extractReply(data) {
+  if (
+    typeof data.output_text === "string" &&
+    data.output_text.trim()
+  ) {
+    return data.output_text.trim();
+  }
+
+  const steps = data.steps || data.interaction?.steps || [];
+
+  return steps
+    .filter(step => step.type === "model_output")
+    .flatMap(step => step.content || [])
+    .filter(item => item.type === "text")
+    .map(item => item.text || "")
+    .join("\n")
+    .trim();
+}
+
 app.get("/", (req, res) => {
   res.json({
     name: "Brain AI",
@@ -61,30 +87,6 @@ app.get("/health", (req, res) => {
   });
 });
 
-// Extract Gemini response
-function extractReply(data) {
-  if (typeof data.output_text === "string" &&
-      data.output_text.trim()) {
-    return data.output_text.trim();
-  }
-
-  const steps = data.steps || data.interaction?.steps || [];
-
-  return steps
-    .filter(step => step.type === "model_output")
-    .flatMap(step => step.content || [])
-    .filter(item => item.type === "text")
-    .map(item => item.text || "")
-    .join("\n")
-    .trim();
-}
-
-// Delay helper
-function wait(ms) {
-  return new Promise(resolve => setTimeout(resolve, ms));
-}
-
-// Chat API
 app.post("/api/chat", async (req, res) => {
   try {
     if (!apiKey) {
@@ -104,19 +106,17 @@ app.post("/api/chat", async (req, res) => {
     const endpoint =
       "https://generativelanguage.googleapis.com/v1beta/interactions";
 
-    let lastStatus = 500;
-    let lastError = "Gemini request failed.";
-
-    // Maximum 3 attempts
-    for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt++) {
       let response;
+      let data = {};
 
       try {
         const controller = new AbortController();
 
-        const timeout = setTimeout(() => {
-          controller.abort();
-        }, 30000);
+        const timeout = setTimeout(
+          () => controller.abort(),
+          GEMINI_TIMEOUT
+        );
 
         try {
           response = await fetch(endpoint, {
@@ -135,61 +135,57 @@ app.post("/api/chat", async (req, res) => {
           clearTimeout(timeout);
         }
 
-      } catch (error) {
-        lastStatus = 504;
-        lastError = error.name === "AbortError"
-          ? "Gemini request timed out."
-          : "Could not connect to Gemini.";
+        const raw = await response.text();
 
+        try {
+          data = raw ? JSON.parse(raw) : {};
+        } catch {
+          data = {};
+        }
+
+      } catch (error) {
         console.error(
-          `Gemini connection attempt ${attempt} failed:`,
-          lastError
+          `Gemini attempt ${attempt} failed:`,
+          error.name,
+          error.message
         );
 
-        if (attempt < 3) {
-          await wait(attempt * 1200);
+        if (attempt < MAX_ATTEMPTS) {
+          await wait(attempt * 2500);
           continue;
         }
 
         return res.status(504).json({
-          error: "Gemini connection timed out. Please try again."
+          error: "Gemini is taking too long. Please try again."
         });
       }
 
-      const raw = await response.text();
-
-      let data = {};
-
-      try {
-        data = raw ? JSON.parse(raw) : {};
-      } catch {
-        data = {};
-      }
-
       if (!response.ok) {
-        lastStatus = response.status;
-        lastError = data.error?.message || "Gemini API request failed.";
+        const status = response.status;
+        const detail =
+          data.error?.message || "Gemini API request failed.";
 
         console.error(
           `Gemini API attempt ${attempt}:`,
-          response.status,
-          lastError
+          status,
+          detail
         );
 
-        const retryable = [429, 500, 502, 503, 504]
-          .includes(response.status);
+        const retryable = [
+          429, 500, 502, 503, 504
+        ].includes(status);
 
-        if (retryable && attempt < 3) {
-          await wait(attempt * 1500);
+        if (retryable && attempt < MAX_ATTEMPTS) {
+          await wait(attempt * 2500);
           continue;
         }
 
-        return res.status(response.status).json({
-          error: response.status === 503
+        return res.status(status).json({
+          error: status === 503
             ? "Gemini is temporarily busy. Please try again."
-            : response.status === 429
+            : status === 429
             ? "Gemini request limit reached. Please wait."
-            : "Gemini API request failed. Check Render Logs."
+            : "Gemini API request failed. Please try again."
         });
       }
 
@@ -197,14 +193,17 @@ app.post("/api/chat", async (req, res) => {
 
       if (!reply) {
         console.error(
-          "Gemini returned no text. Status:",
-          data.status,
-          "Step types:",
-          (data.steps || []).map(step => step.type)
+          "Gemini returned an empty response:",
+          JSON.stringify(data).slice(0, 1000)
         );
 
+        if (attempt < MAX_ATTEMPTS) {
+          await wait(attempt * 2500);
+          continue;
+        }
+
         return res.status(502).json({
-          error: "Gemini returned an empty response."
+          error: "Gemini returned an empty response. Please try again."
         });
       }
 
@@ -216,8 +215,8 @@ app.post("/api/chat", async (req, res) => {
       });
     }
 
-    return res.status(lastStatus).json({
-      error: lastError
+    return res.status(503).json({
+      error: "Gemini is temporarily unavailable."
     });
 
   } catch (error) {
@@ -229,7 +228,6 @@ app.post("/api/chat", async (req, res) => {
   }
 });
 
-// Global error handler
 app.use((err, req, res, next) => {
   if (err.message === "Origin not allowed") {
     return res.status(403).json({
@@ -244,9 +242,8 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start server
 app.listen(port, () => {
-  console.log(`Brain AI Backend running on port ${port}`);
+  console.log("Brain AI Backend running on port", port);
   console.log("Brain AI model:", MODEL);
+  console.log("Brain AI trust proxy:", 1);
 });
-
